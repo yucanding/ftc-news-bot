@@ -602,6 +602,18 @@ def send_telegram_message(html_content: str):
     )
 
 
+def write_github_output(name: str, value: str) -> None:
+    """把运行结果写进 $GITHUB_OUTPUT，供 workflow 后续步骤读取。
+
+    本地运行没有 GITHUB_OUTPUT 变量时静默跳过，不影响正常推送。
+    """
+    output_file = os.environ.get("GITHUB_OUTPUT")
+    if not output_file:
+        return
+    with open(output_file, "a", encoding="utf-8") as f:
+        f.write(f"{name}={value}\n")
+
+
 # ============================================================
 # 主程序
 # ============================================================
@@ -613,6 +625,7 @@ def main():
 
     if not feed or not feed.entries:
         print("所有来源均获取失败")
+        write_github_output("result", "feed_failed")
         return
 
     print(f"Entries: {len(feed.entries)}")
@@ -625,6 +638,7 @@ def main():
     today_et_date = now_et.date()
 
     listed_rows = []
+    today_count = 0
 
     for entry in feed.entries:
         pub_raw = entry.get(
@@ -647,6 +661,8 @@ def main():
         if pub_et.date() != today_et_date:
             continue
 
+        today_count += 1
+
         title = (entry.get("title") or "").strip()
         link = (entry.get("link") or "").strip()
 
@@ -666,10 +682,17 @@ def main():
 
     # 核心要求：如果当天没有上市公司的新闻，直接静默退出，绝不发送消息！
     if not listed_rows:
-        print(
-            f"[{today_et_date}] 当天暂无涉及上市公司的新闻，"
-            "跳过推送。"
-        )
+        if today_count == 0:
+            result = "no_news_today"
+            print(f"[{today_et_date}] 当天暂无新闻，跳过推送。")
+        else:
+            result = "news_no_listed_companies"
+            print(
+                f"[{today_et_date}] 当天有 {today_count} 条新闻，"
+                "但均不涉及上市公司，跳过推送。"
+            )
+        write_github_output("result", result)
+        write_github_output("today_count", str(today_count))
         return
 
     date_str = today_et_date.strftime("%Y-%m-%d")
@@ -707,6 +730,9 @@ def main():
     final_message = "\n".join(blocks) + "\n\n#FTC"
 
     send_telegram_message(final_message)
+
+    write_github_output("result", "pushed")
+    write_github_output("pushed_count", str(len(listed_rows)))
 
 
 if __name__ == "__main__":
