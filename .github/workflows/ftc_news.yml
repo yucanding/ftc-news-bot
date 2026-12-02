@@ -24,8 +24,34 @@ jobs:
           python -m spacy download en_core_web_sm
 
       - name: Run script
+        id: run
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python main.py
+
+      # main.py 会把运行结果写进 $GITHUB_OUTPUT（result / today_count / pushed_count），
+      # 这里直接显示在运行页的 Summary 里，不用再点进日志翻。
+      # 四种状态：pushed / no_news_today / news_no_listed_companies / feed_failed
+      - name: Write run summary
+        if: always()
+        run: |
+          RESULT="${{ steps.run.outputs.result }}"
+          case "$RESULT" in
+            pushed)
+              echo "✅ 已推送 ${{ steps.run.outputs.pushed_count }} 条涉及上市公司的 FTC 新闻。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            no_news_today)
+              echo "📭 当日无新闻：FTC 今天（美东）没有发布新通稿。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            news_no_listed_companies)
+              echo "📰 当日有 ${{ steps.run.outputs.today_count }} 条新闻，但均不涉及上市公司，未推送。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            feed_failed)
+              echo "⚠️ 取数失败：FTC 官方 RSS 与 Google News 备用源均未取到内容。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "❓ 未识别到运行结果（result 为空，脚本可能异常退出、未输出状态）。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
