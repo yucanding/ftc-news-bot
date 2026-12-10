@@ -637,7 +637,16 @@ def send_telegram_message(html_content: str) -> bool:
                     timeout=30,
                 )
 
-                resp.raise_for_status()
+                # 直接打印 Telegram 返回的错误正文（比如 chat not found），
+                # 而不是只看 HTTP 状态码
+                if resp.status_code != 200:
+                    failed_targets.add(chat_id)
+                    print(
+                        f"❌ Telegram 发送失败 {chat_id}: "
+                        f"HTTP {resp.status_code} {resp.text}",
+                        flush=True,
+                    )
+                    continue
 
                 result = resp.json()
 
@@ -802,7 +811,7 @@ def main():
         safe_link = html.escape(link, quote=True)
 
         item_block = (
-            f"<b>{i}. {ticker_line}\n"
+            f"<b>{i}. {ticker_line}</b>\n"
             f"🗞️ {cn_title}\n"
             f"🔗 <a href='{safe_link}'>点击查看原文</a>\n"
         )
