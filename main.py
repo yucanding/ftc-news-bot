@@ -698,8 +698,8 @@ def main():
     date_str = today_et_date.strftime("%Y-%m-%d")
 
     blocks = [
-        f"📢 <b>FTC 上市公司新闻更新 ({date_str})</b>",
-        f"美东时间今日共筛选出 <b>{len(listed_rows)}</b> 条涉及美股上市公司的新闻：\n"
+        f"📢 <b>FTC上市公司新闻更新（{date_str}）</b>",
+        f"今日共筛选出{len(listed_rows)条涉及美股上市公司的新闻：\n"
     ]
 
     for i, (pub_dt, title, link, companies) in enumerate(
@@ -719,15 +719,14 @@ def main():
         safe_link = html.escape(link, quote=True)
 
         item_block = (
-            f"<b>{i}. 🕐 {et_str} ET</b>\n"
-            f"🏢 {ticker_line}\n"
+            f"<b>{i}. {ticker_line}\n"
             f"🗞️ {cn_title}\n"
             f"🔗 <a href='{safe_link}'>点击查看原文</a>\n"
         )
 
         blocks.append(item_block)
 
-    final_message = "\n".join(blocks) + "\n\n#FTC"
+    final_message = "\n".join(blocks) + "\n#FTC"
 
     send_telegram_message(final_message)
 
