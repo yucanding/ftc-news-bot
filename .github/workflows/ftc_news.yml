@@ -1,5 +1,10 @@
 name: FTC News Push via Webhook
 
+# 默认的 GITHUB_TOKEN 可能是只读的，没有 push 权限会报 403。
+# 显式声明写权限，让最后一步能把去重库提交回仓库。
+permissions:
+  contents: write
+
 on:
   workflow_dispatch: # 允许你在 GitHub 后台手动点击按钮触发
   repository_dispatch:
