@@ -811,7 +811,7 @@ def main():
         safe_link = html.escape(link, quote=True)
 
         item_block = (
-            f"<b>{i}. {ticker_line}</b>\n"
+            f"{i}. {ticker_line}\n"
             f"🗞️ {cn_title}\n"
             f"🔗 <a href='{safe_link}'>点击查看原文</a>\n"
         )
