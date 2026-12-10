@@ -31,9 +31,24 @@ jobs:
         run: |
           python main.py
 
+      # 把去重库 seen_ftc_news.json 提交回仓库，否则下次运行时读不到、
+      # 每天多次运行会重复推送。文件无变化时不提交。
+      - name: Commit dedup file
+        if: always()
+        run: |
+          if [ ! -f seen_ftc_news.json ]; then
+            echo "去重库文件不存在，跳过提交。"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add seen_ftc_news.json
+          git diff --cached --quiet || git commit -m "chore: update seen_ftc_news [skip ci]"
+          git push
+
       # main.py 会把运行结果写进 $GITHUB_OUTPUT（result / today_count / pushed_count），
       # 这里直接显示在运行页的 Summary 里，不用再点进日志翻。
-      # 四种状态：pushed / no_news_today / news_no_listed_companies / feed_failed
+      # 六种状态：pushed / already_pushed / no_news_today / news_no_listed_companies / push_failed / feed_failed
       - name: Write run summary
         if: always()
         run: |
@@ -42,11 +57,17 @@ jobs:
             pushed)
               echo "✅ 已推送 ${{ steps.run.outputs.pushed_count }} 条涉及上市公司的 FTC 新闻。" >> "$GITHUB_STEP_SUMMARY"
               ;;
+            already_pushed)
+              echo "✅ 当日新闻均已推送过，无新内容，未重复推送。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
             no_news_today)
               echo "📭 当日无新闻：FTC 今天（美东）没有发布新通稿。" >> "$GITHUB_STEP_SUMMARY"
               ;;
             news_no_listed_companies)
               echo "📰 当日有 ${{ steps.run.outputs.today_count }} 条新闻，但均不涉及上市公司，未推送。" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            push_failed)
+              echo "❌ 推送失败：所有目标均未收到消息，本次未记入去重库，下次重试。" >> "$GITHUB_STEP_SUMMARY"
               ;;
             feed_failed)
               echo "⚠️ 取数失败：FTC 官方 RSS 与 Google News 备用源均未取到内容。" >> "$GITHUB_STEP_SUMMARY"
