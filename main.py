@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import time
@@ -33,6 +34,12 @@ MIN_NAME_LEN = 4
 # Telegram 配置（从环境变量读取）
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+# 去重库：记录已推送过的新闻，文件与脚本同目录。
+# 每天跑多次时，已推送过的新闻不再重复推送。
+SEEN_FILE = "seen_ftc_news.json"
+SEEN_KEEP_DAYS = 7
+SEEN_MAX_ENTRIES = 500
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -533,10 +540,49 @@ def find_listed_companies(
 
 
 # ============================================================
+# 去重：已推送新闻记录
+# ============================================================
+
+def _entry_key(entry: dict) -> str:
+    """新闻的唯一标识：优先用 RSS 的 guid，没有则用链接。"""
+    return (entry.get("id") or entry.get("link") or "").strip()
+
+
+def load_seen() -> dict:
+    """读去重库，返回 {新闻标识: 推送日期}，同时清理超过保留期的旧记录。"""
+    try:
+        with open(SEEN_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+    except Exception:
+        return {}
+    today = datetime.now(EASTERN_TZ).date()
+    kept = {}
+    for k, v in data.items():
+        try:
+            d = datetime.strptime(str(v), "%Y-%m-%d").date()
+        except Exception:
+            continue
+        if (today - d).days <= SEEN_KEEP_DAYS:
+            kept[k] = v
+    return kept
+
+
+def save_seen(seen: dict) -> None:
+    """保存去重库，只保留最近的若干条。"""
+    items = sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:SEEN_MAX_ENTRIES]
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(dict(items), f, ensure_ascii=False, indent=2)
+
+
+# ============================================================
 # Telegram 推送
 # ============================================================
 
-def send_telegram_message(html_content: str):
+def send_telegram_message(html_content: str) -> bool:
+    """发给 TELEGRAM_CHAT_ID 里的所有目标（私聊/群组/频道，逗号分隔）。
+    单个目标失败不影响其他目标；至少一个目标成功返回 True，全部失败返回 False。"""
     if not TELEGRAM_BOT_TOKEN:
         raise RuntimeError("缺少 TELEGRAM_BOT_TOKEN")
 
@@ -574,32 +620,47 @@ def send_telegram_message(html_content: str):
     if current:
         messages.append(current)
 
+    success_targets = set()
+    failed_targets = set()
+
     for message in messages:
         for chat_id in target_ids:
-            resp = requests.post(
-                url,
-                json={
-                    "chat_id": chat_id,
-                    "text": message,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-                timeout=30,
-            )
-
-            resp.raise_for_status()
-
-            result = resp.json()
-
-            if not result.get("ok"):
-                raise RuntimeError(
-                    f"Telegram API 返回发送失败，Chat ID: {chat_id}"
+            try:
+                resp = requests.post(
+                    url,
+                    json={
+                        "chat_id": chat_id,
+                        "text": message,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=30,
                 )
 
+                resp.raise_for_status()
+
+                result = resp.json()
+
+                if result.get("ok"):
+                    success_targets.add(chat_id)
+                else:
+                    failed_targets.add(chat_id)
+                    print(f"❌ Telegram 发送失败 {chat_id}: {result}", flush=True)
+
+            except Exception as e:
+                failed_targets.add(chat_id)
+                print(f"❌ Telegram 发送失败 {chat_id}: {e}", flush=True)
+
     print(
-        f"✅ Telegram 推送成功："
-        f"{len(messages)} 条消息，{len(target_ids)} 个接收目标"
+        f"✅ Telegram 推送完成："
+        f"{len(messages)} 条消息，成功 {len(success_targets)}/{len(target_ids)} 个目标",
+        flush=True,
     )
+
+    if failed_targets:
+        print(f"⚠️ 推送失败的目标: {sorted(failed_targets)}", flush=True)
+
+    return len(success_targets) > 0
 
 
 def write_github_output(name: str, value: str) -> None:
@@ -633,12 +694,19 @@ def main():
     load_sec_universe()
     load_spacy()
 
+    # 去重库：每天跑多次时，已推送过的新闻不再重复推送
+    seen = load_seen()
+    print(f"去重库已有 {len(seen)} 条记录", flush=True)
+
     # 获取美东时间当天的日期
     now_et = datetime.now(EASTERN_TZ)
     today_et_date = now_et.date()
+    today_str = today_et_date.strftime("%Y-%m-%d")
 
     listed_rows = []
+    new_keys = []
     today_count = 0
+    dup_count = 0
 
     for entry in feed.entries:
         pub_raw = entry.get(
@@ -676,15 +744,30 @@ def main():
         if not companies:
             continue
 
+        # 去重：已推送过的新闻跳过
+        key = _entry_key(entry)
+        if key and key in seen:
+            dup_count += 1
+            print(f"⏭️ 已推送过，跳过: {title[:60]}", flush=True)
+            continue
+
         listed_rows.append(
             (pub_et, title, link, companies)
         )
+        if key:
+            new_keys.append(key)
 
-    # 核心要求：如果当天没有上市公司的新闻，直接静默退出，绝不发送消息！
+    # 核心要求：如果当天没有上市公司的新新闻，直接静默退出，绝不发送消息！
     if not listed_rows:
         if today_count == 0:
             result = "no_news_today"
             print(f"[{today_et_date}] 当天暂无新闻，跳过推送。")
+        elif dup_count > 0:
+            result = "already_pushed"
+            print(
+                f"[{today_et_date}] 当天有 {today_count} 条新闻，"
+                f"其中 {dup_count} 条已推送过，无新内容，跳过推送。"
+            )
         else:
             result = "news_no_listed_companies"
             print(
@@ -699,7 +782,7 @@ def main():
 
     blocks = [
         f"📢 <b>FTC上市公司新闻更新（{date_str}）</b>",
-        f"今日共筛选出{len(listed_rows)条涉及美股上市公司的新闻：\n"
+        f"今日共筛选出{len(listed_rows)}条涉及美股上市公司的新闻：\n"
     ]
 
     for i, (pub_dt, title, link, companies) in enumerate(
@@ -728,10 +811,19 @@ def main():
 
     final_message = "\n".join(blocks) + "\n#FTC"
 
-    send_telegram_message(final_message)
+    pushed = send_telegram_message(final_message)
 
-    write_github_output("result", "pushed")
-    write_github_output("pushed_count", str(len(listed_rows)))
+    if pushed:
+        # 只有至少一个目标推送成功，才记入去重库；全部失败则不记，下次重试
+        for k in new_keys:
+            seen[k] = today_str
+        save_seen(seen)
+        print(f"💾 去重库已更新，共 {len(seen)} 条记录", flush=True)
+        write_github_output("result", "pushed")
+        write_github_output("pushed_count", str(len(listed_rows)))
+    else:
+        print("❌ 所有目标推送失败，本次不记入去重库，下次重试。", flush=True)
+        write_github_output("result", "push_failed")
 
 
 if __name__ == "__main__":
